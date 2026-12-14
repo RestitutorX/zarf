@@ -48,7 +48,7 @@ jobs:
       # that checksum.extra_files expects. The signs: block is used unchanged.
       - name: Narrow the build to linux/amd64
         run: |
-          yq '.builds[0].goos = ["linux"] | .builds[0].goarch = ["amd64"] | del(.universal_binaries)' \
+          yq '.builds[0].goos = ["linux"] | .builds[0].goarch = ["amd64"] | del(.universal_binaries) | del(.brews)' \
             .goreleaser.yaml > .goreleaser.prototype.yaml
           mkdir -p build
           echo "placeholder for the init package built earlier in release.yml" > build/zarf-init-amd64-snapshot.tar.zst

@@ -44,6 +44,18 @@ checksum:
     - glob: ./.vex/zarf.cli.openvex.json
   algorithm: sha256
 
+# sign checksums.txt with keyless Sigstore signing (cosign). This covers every artifact listed in it.
+# Produces checksums.txt.sigstore.json, a bundle with the signature, certificate and transparency log entry.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - "sign-blob"
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+
 # generate sboms for each binary artifact
 sboms:
   - artifacts: binary

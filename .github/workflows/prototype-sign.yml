@@ -1,0 +1,79 @@
+# Prototype for zarf-dev/zarf#2704, run on a fork only. Not part of the PR.
+# Builds a linux/amd64 snapshot with the repo's .goreleaser.yaml (signs: block included),
+# then verifies the keyless signature on checksums.txt the way a consumer would.
+name: Prototype - sign release checksums
+
+on:
+  push:
+    branches: [ci/sign-release-checksums]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sign-and-verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # keyless signing: lets cosign get an OIDC token for this workflow
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Setup golang
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install tools
+        uses: ./.github/actions/install-tools
+
+      - name: Setup release ENV vars (same as release.yml)
+        run: |
+          K8S_MODULES_VER=$(go list -f '{{.Version}}' -m k8s.io/client-go | sed 's/v//; s/\./ /g')
+          echo K8S_MODULES_MAJOR_VER=$(expr $(echo "$K8S_MODULES_VER" | cut -d " " -f 1) + 1) >> $GITHUB_ENV
+          echo K8S_MODULES_MINOR_VER=$(echo "$K8S_MODULES_VER" | cut -d " " -f 2) >> $GITHUB_ENV
+          echo K8S_MODULES_PATCH_VER=$(echo "$K8S_MODULES_VER" | cut -d " " -f 3) >> $GITHUB_ENV
+          echo K9S_VERSION=$(go list -f '{{.Version}}' -m github.com/derailed/k9s) >> $GITHUB_ENV
+          echo CRANE_VERSION=$(go list -f '{{.Version}}' -m github.com/google/go-containerregistry) >> $GITHUB_ENV
+          echo SYFT_VERSION=$(go list -f '{{.Version}}' -m github.com/anchore/syft) >> $GITHUB_ENV
+          echo ARCHIVES_VERSION=$(go list -f '{{.Version}}' -m github.com/mholt/archives) >> $GITHUB_ENV
+          echo HELM_VERSION=$(go list -f '{{.Version}}' -m helm.sh/helm/v4) >> $GITHUB_ENV
+
+      # The real release builds 6 targets plus init packages on Zarf's own runners.
+      # To keep this fast, build one target and stand in a placeholder for the init package
+      # that checksum.extra_files expects. The signs: block is used unchanged.
+      - name: Narrow the build to linux/amd64
+        run: |
+          yq '.builds[0].goos = ["linux"] | .builds[0].goarch = ["amd64"] | del(.universal_binaries)' \
+            .goreleaser.yaml > .goreleaser.prototype.yaml
+          mkdir -p build
+          echo "placeholder for the init package built earlier in release.yml" > build/zarf-init-amd64-snapshot.tar.zst
+
+      - name: Run GoReleaser (snapshot)
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "v2.18.3"
+          args: release --snapshot --clean --config .goreleaser.prototype.yaml
+
+      - name: Verify like a consumer
+        run: |
+          cd dist
+          ls -l checksums.txt checksums.txt.sigstore.json
+          cosign verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          sha256sum -c checksums.txt --ignore-missing
+
+      - name: Upload checksums and bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-checksums
+          path: |
+            dist/checksums.txt
+            dist/checksums.txt.sigstore.json

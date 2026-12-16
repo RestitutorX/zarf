@@ -73,6 +73,9 @@ jobs:
             while IFS=$'\t' read -r name path; do
               if grep -q "  ${name}\$" dist/checksums.txt; then cp "$path" "dist/release/$name"; fi
             done
+          # checksum.extra_files and release.extra_files in .goreleaser.yaml aren't recorded in
+          # artifacts.json; copy them from the same globs the release uploads.
+          cp ./build/zarf-init-* ./.vex/zarf.cli.openvex.json dist/release/
           cp dist/checksums.txt dist/checksums.txt.sigstore.json dist/release/
           listed=$(wc -l < dist/checksums.txt)
           present=$(awk '{print $2}' dist/checksums.txt | while read -r f; do [ -f "dist/release/$f" ] && echo "$f"; done | wc -l)

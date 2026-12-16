@@ -63,21 +63,37 @@ jobs:
           version: "v2.18.3"
           args: release --snapshot --clean --config .goreleaser.prototype.yaml
 
+      # With archives.formats: binary, GoReleaser leaves each binary at its build path and
+      # renames it only on upload, so dist/ alone doesn't match checksums.txt. Copy every
+      # listed asset to the name a user downloads, and fail if any line has no file.
+      - name: Lay out the assets as a user downloads them
+        run: |
+          mkdir -p dist/release
+          jq -r '.[] | select(.name != null and .path != null) | [.name, .path] | @tsv' dist/artifacts.json |
+            while IFS=$'\t' read -r name path; do
+              if grep -q "  ${name}\$" dist/checksums.txt; then cp "$path" "dist/release/$name"; fi
+            done
+          cp dist/checksums.txt dist/checksums.txt.sigstore.json dist/release/
+          listed=$(wc -l < dist/checksums.txt)
+          present=$(awk '{print $2}' dist/checksums.txt | while read -r f; do [ -f "dist/release/$f" ] && echo "$f"; done | wc -l)
+          echo "assets listed: $listed, laid out: $present"
+          ls -l dist/release
+          [ "$listed" -eq "$present" ] || { echo "some listed assets were not found"; exit 1; }
+
       - name: Verify like a consumer
         run: |
-          cd dist
-          ls -l checksums.txt checksums.txt.sigstore.json
+          cd dist/release
           cosign verify-blob checksums.txt \
             --bundle checksums.txt.sigstore.json \
             --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
-          sha256sum -c checksums.txt --ignore-missing
+          sha256sum -c checksums.txt
 
       # An air-gapped consumer has the bundle and a trusted root carried in, and no network.
       # unshare -n runs cosign in an empty network namespace, so any online lookup would fail.
       - name: Verify offline with a saved trusted root
         run: |
-          cd dist
+          cd dist/release
           cosign initialize
           cp "$(find ~/.sigstore -name trusted_root.json | head -1)" trusted_root.json
           if sudo unshare -n curl -sS -m 5 https://rekor.sigstore.dev >/dev/null 2>&1; then
@@ -94,7 +110,7 @@ jobs:
       # signature; the same anchored shape for this fork must accept it.
       - name: Checks that must be rejected
         run: |
-          cd dist
+          cd dist/release
           OK_ID="${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}"
           ISSUER=https://token.actions.githubusercontent.com
           REPO_RE=$(printf '%s' "$GITHUB_REPOSITORY" | sed 's/[.]/\\./g')
@@ -123,13 +139,11 @@ jobs:
             --certificate-identity-regexp "^https://github\.com/${REPO_RE}/\.github/workflows/prototype-sign\.yml@refs/heads/" \
             --certificate-oidc-issuer "$ISSUER"
           echo "6. a binary changed after signing must fail the checksum step"
-          BIN=$(awk '{print $2}' checksums.txt | while read -r f; do
-            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1000000 ]; then echo "$f"; break; fi
-          done)
-          [ -n "$BIN" ] || { echo "no binary from checksums.txt found in dist"; exit 1; }
+          BIN=$(awk '{print $2}' checksums.txt | grep -E '_Linux_amd64$' | head -1)
+          [ -f "$BIN" ] || { echo "no linux/amd64 binary in the release layout"; exit 1; }
           cp "$BIN" /tmp/original-binary
           printf 'x' >> "$BIN"
-          must_fail sha256sum -c checksums.txt --ignore-missing
+          must_fail sha256sum -c checksums.txt
           cp /tmp/original-binary "$BIN"
 
       - name: Upload checksums and bundle

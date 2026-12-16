@@ -115,6 +115,22 @@ zarf package verify zarf-init-amd64-vX.Y.Z-nightly.tar.zst \
 
 The `--certificate-identity-regexp` pins the identity to the specific release workflow and ref type, preventing acceptance of packages signed by an unrelated workflow. The embedded TrustedRoot (refreshed before each release) validates the Fulcio certificate chain without network access.
 
+### Verifying the CLI
+
+Each release includes `checksums.txt` (SHA-256 sums for the CLI binaries and the other release assets) and `checksums.txt.sigstore.json`, a keyless Sigstore bundle that GoReleaser writes during `release.yml`. The bundle carries the signature, the Fulcio certificate and the Rekor inclusion proof, so once a trusted root is on hand the check needs no network.
+
+```bash
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/zarf-dev/zarf/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+sha256sum --check --ignore-missing checksums.txt
+```
+
+To pin a single release, use `--certificate-identity "https://github.com/zarf-dev/zarf/.github/workflows/release.yml@refs/tags/vX.Y.Z"` instead. The `^` anchor and escaped dots stop the pattern from matching a lookalike repository or workflow name.
+
+In an air gap, fetch a trusted root on a connected machine (`cosign initialize` caches a TUF-verified `trusted_root.json` under `~/.sigstore`), carry it in with the release files, and add `--trusted-root trusted_root.json`.
+
 ### Manual Releases (if needed)
 
 For cases where you need to manually create a release (e.g., release candidates):

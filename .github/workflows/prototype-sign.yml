@@ -46,6 +46,7 @@ jobs:
           echo HELM_VERSION=$(go list -f '{{.Version}}' -m helm.sh/helm/v4) >> $GITHUB_ENV
 
       # The real release builds 6 targets plus init packages on Zarf's own runners.
+      # The init package below is a text placeholder, so its checksum line proves nothing.
       # To keep this fast, build one target and stand in a placeholder for the init package
       # that checksum.extra_files expects. The signs: block is used unchanged.
       - name: Narrow the build to linux/amd64
@@ -101,7 +102,8 @@ jobs:
             if "$@" >/dev/null 2>&1; then echo "UNEXPECTED PASS: $*"; exit 1; fi
             echo "rejected as expected"
           }
-          sed '1s/^./0/' checksums.txt > tampered.txt
+          # Appending a byte always changes the file; editing a hash digit can leave it unchanged.
+          { cat checksums.txt; printf 'x'; } > tampered.txt
           echo "1. tampered checksums.txt, correct identity"
           must_fail cosign verify-blob tampered.txt --bundle checksums.txt.sigstore.json \
             --certificate-identity "$OK_ID" --certificate-oidc-issuer "$ISSUER"
@@ -120,6 +122,15 @@ jobs:
           cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
             --certificate-identity-regexp "^https://github\.com/${REPO_RE}/\.github/workflows/prototype-sign\.yml@refs/heads/" \
             --certificate-oidc-issuer "$ISSUER"
+          echo "6. a binary changed after signing must fail the checksum step"
+          BIN=$(awk '{print $2}' checksums.txt | while read -r f; do
+            if [ -f "$f" ] && [ "$(stat -c%s "$f")" -gt 1000000 ]; then echo "$f"; break; fi
+          done)
+          [ -n "$BIN" ] || { echo "no binary from checksums.txt found in dist"; exit 1; }
+          cp "$BIN" /tmp/original-binary
+          printf 'x' >> "$BIN"
+          must_fail sha256sum -c checksums.txt --ignore-missing
+          cp /tmp/original-binary "$BIN"
 
       - name: Upload checksums and bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

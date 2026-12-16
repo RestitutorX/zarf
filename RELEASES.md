@@ -129,7 +129,11 @@ sha256sum --check --ignore-missing checksums.txt
 
 To pin a single release, use `--certificate-identity "https://github.com/zarf-dev/zarf/.github/workflows/release.yml@refs/tags/vX.Y.Z"` instead. The `^` anchor and escaped dots stop the pattern from matching a lookalike repository or workflow name.
 
-In an air gap, fetch a trusted root on a connected machine (`cosign initialize` caches a TUF-verified `trusted_root.json` under `~/.sigstore`), carry it in with the release files, and add `--trusted-root trusted_root.json`.
+On macOS, use `shasum -a 256 --check --ignore-missing checksums.txt`. On Windows, compare `(Get-FileHash .\zarf_vX.Y.Z_Windows_amd64.exe -Algorithm SHA256).Hash` with that file's line in `checksums.txt` (case doesn't matter).
+
+In an air gap, fetch a trusted root on a connected machine (`cosign initialize` caches a TUF-verified `trusted_root.json` under `~/.sigstore`), carry it in with the release files, and add `--trusted-root trusted_root.json`. Use cosign rather than `zarf package verify` here: checking the Zarf CLI with the CLI's own embedded trusted root would be circular.
+
+These steps would also belong on the docs site's install page, where users actually start.
 
 ### Manual Releases (if needed)
 

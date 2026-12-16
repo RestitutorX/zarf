@@ -1,6 +1,8 @@
-# Prototype for zarf-dev/zarf#2704, run on a fork only. Not part of the PR.
+# Fork-only prototype for zarf-dev/zarf#2704. This workflow stays on the fork; only the
+# .goreleaser.yaml signs: block and the id-token permission in release.yml would go upstream.
 # Builds a linux/amd64 snapshot with the repo's .goreleaser.yaml (signs: block included),
-# then verifies the keyless signature on checksums.txt the way a consumer would.
+# then checks the keyless signature on checksums.txt the way a consumer would: online,
+# offline with a saved trusted root, and against inputs that must be rejected.
 name: Prototype - sign release checksums
 
 on:
@@ -69,6 +71,55 @@ jobs:
             --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           sha256sum -c checksums.txt --ignore-missing
+
+      # An air-gapped consumer has the bundle and a trusted root carried in, and no network.
+      # unshare -n runs cosign in an empty network namespace, so any online lookup would fail.
+      - name: Verify offline with a saved trusted root
+        run: |
+          cd dist
+          cosign initialize
+          cp "$(find ~/.sigstore -name trusted_root.json | head -1)" trusted_root.json
+          if sudo unshare -n curl -sS -m 5 https://rekor.sigstore.dev >/dev/null 2>&1; then
+            echo "network still reachable inside the namespace"; exit 1
+          fi
+          sudo unshare -n "$(command -v cosign)" verify-blob checksums.txt \
+            --bundle checksums.txt.sigstore.json \
+            --trusted-root trusted_root.json \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+      # A user cannot pin this fork's identity, so the check users would run is a regexp on
+      # the release workflow and tag ref. The upstream pattern must reject this fork's
+      # signature; the same anchored shape for this fork must accept it.
+      - name: Checks that must be rejected
+        run: |
+          cd dist
+          OK_ID="${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}"
+          ISSUER=https://token.actions.githubusercontent.com
+          REPO_RE=$(printf '%s' "$GITHUB_REPOSITORY" | sed 's/[.]/\\./g')
+          must_fail() {
+            if "$@" >/dev/null 2>&1; then echo "UNEXPECTED PASS: $*"; exit 1; fi
+            echo "rejected as expected"
+          }
+          sed '1s/^./0/' checksums.txt > tampered.txt
+          echo "1. tampered checksums.txt, correct identity"
+          must_fail cosign verify-blob tampered.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity "$OK_ID" --certificate-oidc-issuer "$ISSUER"
+          echo "2. upstream release identity claimed for a fork signature"
+          must_fail cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity https://github.com/zarf-dev/zarf/.github/workflows/release.yml@refs/tags/v1.0.0 \
+            --certificate-oidc-issuer "$ISSUER"
+          echo "3. the anchored regexp users would run for upstream releases"
+          must_fail cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp '^https://github\.com/zarf-dev/zarf/\.github/workflows/release\.yml@refs/tags/v' \
+            --certificate-oidc-issuer "$ISSUER"
+          echo "4. wrong OIDC issuer"
+          must_fail cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity "$OK_ID" --certificate-oidc-issuer https://accounts.google.com
+          echo "5. same anchored shape, pointed at this fork's workflow, must pass"
+          cosign verify-blob checksums.txt --bundle checksums.txt.sigstore.json \
+            --certificate-identity-regexp "^https://github\.com/${REPO_RE}/\.github/workflows/prototype-sign\.yml@refs/heads/" \
+            --certificate-oidc-issuer "$ISSUER"
 
       - name: Upload checksums and bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
